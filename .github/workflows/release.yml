@@ -8,6 +8,9 @@ on:
 jobs:
   build-release:
     runs-on: ${{ matrix.os }}
+    # needed to create the release and upload the binaries
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
