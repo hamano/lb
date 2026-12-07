@@ -194,6 +194,22 @@ $ lb search -c 4 -n 1000 -t 1 --json ldap://localhost/
 {"operation":"search","concurrency":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
 ~~~
 
+### TLS
+
+`ldaps://` URLs are supported.
+TLS is implemented with rustls, so lb does not need OpenSSL.
+
+The server certificate is verified against the system trust store.
+To trust another CA, set `SSL_CERT_FILE` to its certificate.
+
+~~~
+$ SSL_CERT_FILE=ca.pem lb search -c 10 -n 1000 ldaps://ldap.example.com/
+~~~
+
+A self-signed certificate that is also a CA certificate (what
+`openssl req -x509` creates by default) is rejected.
+Issue the server certificate from a CA of its own instead.
+
 ### Errors
 
 The measurement starts after all tasks have connected and bound.
