@@ -41,8 +41,27 @@ enum Commands {
     Base(base::BaseArgs),
 }
 
+/// Die quietly when the reader of our output goes away (`lb ... | head`).
+/// Rust ignores SIGPIPE by default, which turns that into a panic in
+/// `println!`.
+#[cfg(unix)]
+fn reset_sigpipe() {
+    // SAFETY: called once at startup, before any other thread exists
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn reset_sigpipe() {}
+
+fn main() {
+    reset_sigpipe();
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let cli = Cli::parse();
     match cli.command {
         Commands::Bind(args) => {
