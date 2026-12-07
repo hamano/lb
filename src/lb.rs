@@ -452,10 +452,12 @@ impl Report {
     }
 
     pub fn print_text(&self, show_histogram: bool) {
+        // Round down to two decimals, so that 100% is shown only when no
+        // request failed
         let success_rate = if self.total_request > 0 {
-            (self.success_request as f64 / self.total_request as f64 * 100.0) as i32
+            (self.success_request as f64 / self.total_request as f64 * 10000.0).floor() / 100.0
         } else {
-            0
+            0.0
         };
         let tpr_all = self.time_per_request_all();
 
@@ -464,7 +466,7 @@ impl Report {
         println!("Concurrency Level: {}", self.concurrency);
         println!("Total Requests: {}", self.total_request);
         println!("Success Requests: {}", self.success_request);
-        println!("Success Rate: {}%", success_rate);
+        println!("Success Rate: {:.2}%", success_rate);
         println!("Time taken for tests: {:.3} seconds", self.taken_time);
         println!(
             "Requests per second: {:.2} [#/sec] (mean)",
