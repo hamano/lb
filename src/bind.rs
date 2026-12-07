@@ -25,7 +25,7 @@ pub struct BindJob {
 impl BindJob {
     fn generate_dn(&self) -> String {
         let mut rng = rand::rng();
-        let n = self.args.common.entries();
+        let n = self.args.common.number;
         let id = if n > 0 {
             rng.random_range(0..n)
         } else {

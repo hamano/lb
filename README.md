@@ -160,29 +160,27 @@ The value written is different for every request, so that each one really
 changes the entry: the start time of the run and a counter are appended to
 `--value` (`modified-1700000000-0`, `modified-1700000000-1`, ...).
 
-### Number of entries, number of requests and run time
+### Number of entries and run time
 
-By default the number of requests (`-n`) is also the number of entries the
-requests are spread over (`cn=0` to `cn=N-1`).
-Use `-e` to give the number of entries separately, so that a benchmark can
-send more requests than there are entries.
+`-n` is the number of entries the benchmark works on (`cn=0` to `cn=N-1`).
+Without `-t`, it is also the number of requests.
 
 ~~~
 $ lb add -c 10 -n 1000 ldap://localhost/
-$ lb search -c 10 -n 100000 -e 1000 ldap://localhost/
+$ lb search -c 10 -n 1000 ldap://localhost/
 ~~~
 
-Use `-t` to run for a number of seconds instead of a number of requests.
+Use `-t` to keep sending requests for a number of seconds.
+The requests still use the entries `cn=0` to `cn=N-1`.
 
 ~~~
-$ lb search -c 10 -t 5 -e 1000 ldap://localhost/
+$ lb search -c 10 -n 1000 -t 5 ldap://localhost/
 ~~~
 
-With `-e` or `-t`:
-- bind and search pick random entries from `cn=0` to `cn=E-1`.
+With `-t`:
+- bind and search pick random entries, as they do without it.
 - modify and passmod walk the range of each task and start over at its end.
-- add and delete handle each entry exactly once, so they accept neither `-t`
-  nor an `-e` different from `-n`.
+- add and delete handle each entry exactly once, so they do not accept `-t`.
 
 ### Output
 
@@ -192,7 +190,7 @@ With `-e` or `-t`:
 Latencies are in microseconds.
 
 ~~~
-$ lb search -c 4 -t 1 -e 1000 --json ldap://localhost/
+$ lb search -c 4 -n 1000 -t 1 --json ldap://localhost/
 {"operation":"search","concurrency":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
 ~~~
 

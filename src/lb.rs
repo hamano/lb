@@ -15,14 +15,10 @@ pub struct CommonArgs {
     /// Number of parallel tasks
     #[arg(short, long, global = true, default_value_t = 2)]
     pub concurrency: usize,
-    /// Number of requests
+    /// Number of entries to work on (cn=0 .. cn=N-1), and number of requests
     #[arg(short, long, global = true, default_value_t = 10)]
     pub number: usize,
-    /// Number of entries (cn=0 .. cn=N-1) the requests are spread over
-    /// [default: same as --number]
-    #[arg(short = 'e', long, global = true)]
-    pub entries: Option<usize>,
-    /// Run for this many seconds instead of sending --number requests
+    /// Keep sending requests for this many seconds instead of --number times
     #[arg(short = 't', long = "time", global = true, value_name = "SECONDS")]
     pub time: Option<f64>,
     /// Print the results as one JSON object
@@ -40,13 +36,6 @@ pub struct CommonArgs {
     /// LDAP URL of the server, e.g. ldap://localhost/ or ldaps://ldap.example.com:636/
     #[arg(index = 1, value_name = "URL")]
     pub url: String,
-}
-
-impl CommonArgs {
-    /// Size of the entry range (cn=0 .. cn=N-1) used by the requests
-    pub fn entries(&self) -> usize {
-        self.entries.unwrap_or(self.number)
-    }
 }
 
 /// Split `total` into `parts` contiguous ranges and return the `i`th one
@@ -197,8 +186,8 @@ pub trait Job: Send + 'static {
 
     /// Operation name used in the report
     const NAME: &'static str;
-    /// The job touches each entry exactly once (add, delete), so the number
-    /// of requests cannot differ from the number of entries
+    /// The job touches each entry exactly once (add, delete), so it cannot
+    /// run for a given time
     const ONCE_PER_ENTRY: bool = false;
 
     fn new(tid: usize, args: &Self::Args) -> Self;
@@ -252,7 +241,6 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
     let common = args.common();
     let c = common.concurrency;
     let n = common.number;
-    let entries = common.entries();
     let time_limit = common.time.map(Duration::from_secs_f64);
     let (tx, mut rx) = mpsc::channel(c);
     let (ready_tx, mut ready_rx) = mpsc::channel(c);
@@ -265,19 +253,21 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
         let mut start_rx = start_rx.clone();
         let args = args.clone();
 
-        // Requests and entries are both divided evenly between the tasks.
-        // With fewer entries than tasks, the tasks left without a range of
-        // their own share the whole range.
-        let (req_start, req_end) = split_range(n, c, i);
-        let (mut start, mut end) = split_range(entries, c, i);
+        // The entries cn=0 .. cn=N-1 are divided evenly between the tasks.
+        // A task sends one request per entry of its range, or walks the
+        // range again and again until the time limit.  With fewer entries
+        // than tasks, the tasks left without a range of their own share the
+        // whole range.
+        let (mut start, mut end) = split_range(n, c, i);
+        let num_requests = end - start;
         if start == end {
-            (start, end) = (0, entries);
+            (start, end) = (0, n);
         }
 
         tokio::spawn(async move {
             let mut job = J::new(i, &args);
             job.base().set_index_range(start, end);
-            job.base().num_requests = req_end - req_start;
+            job.base().num_requests = num_requests;
             job.base().time_limit = time_limit;
 
             let ready = job.connect().await && job.prepare().await;
@@ -335,20 +325,12 @@ pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
             std::process::exit(2);
         }
     }
-    if J::ONCE_PER_ENTRY {
-        if common.time.is_some() {
-            eprintln!("lb: --time cannot be used with {}", J::NAME);
-            std::process::exit(2);
-        }
-        if common.entries() != common.number {
-            eprintln!(
-                "lb: --entries cannot differ from --number with {}",
-                J::NAME
-            );
-            std::process::exit(2);
-        }
-    } else if common.entries() == 0 {
-        eprintln!("lb: --entries must be at least 1");
+    if J::ONCE_PER_ENTRY && common.time.is_some() {
+        eprintln!("lb: --time cannot be used with {}", J::NAME);
+        std::process::exit(2);
+    }
+    if common.number == 0 {
+        eprintln!("lb: --number must be at least 1");
         std::process::exit(2);
     }
 
@@ -403,7 +385,7 @@ impl Report {
         Report {
             operation,
             concurrency: common.concurrency,
-            entries: common.entries(),
+            entries: common.number,
             time_limit: common.time,
             total_request: results.iter().map(|r| r.count).sum(),
             success_request: results.iter().map(|r| r.success).sum(),
