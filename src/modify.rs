@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use clap::Args;
 use ldap3::Mod;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::lb::{BaseJob, CommonArgs, HasCommonArgs, Job};
 
@@ -14,7 +14,8 @@ pub struct ModifyArgs {
     #[arg(long, default_value = "sn")]
     pub attr: String,
 
-    /// Value to set
+    /// Value to set; the start time of the run and a counter are appended
+    /// ("modified-1700000000-0", "modified-1700000000-1", ...)
     #[arg(long, default_value = "modified")]
     pub value: String,
 }
@@ -28,6 +29,8 @@ impl HasCommonArgs for ModifyArgs {
 pub struct ModifyJob {
     base: BaseJob,
     args: ModifyArgs,
+    /// Start time of the run in seconds since the epoch
+    run_id: u64,
 }
 
 #[async_trait]
@@ -39,6 +42,10 @@ impl Job for ModifyJob {
         ModifyJob {
             base: BaseJob::new(tid),
             args: args.clone(),
+            run_id: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
         }
     }
 
@@ -58,9 +65,12 @@ impl Job for ModifyJob {
     async fn request(&mut self) -> bool {
         let cn = self.base.seq_index();
         let dn = format!("cn={},{}", cn, self.args.common.base_dn);
+        // Write a different value each time, also across runs, so that every
+        // request really changes the entry
+        let value = format!("{}-{}-{}", self.args.value, self.run_id, self.base.count);
         let mods = vec![Mod::Replace(
             &self.args.attr,
-            [&self.args.value].into_iter().collect(),
+            [&value].into_iter().collect(),
         )];
 
         if let Some(ref mut ldap) = self.base.ldap {

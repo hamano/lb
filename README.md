@@ -156,6 +156,10 @@ cn=1,dc=example,dc=com
 cn=999,dc=example,dc=com
 ~~~
 
+The value written is different for every request, so that each one really
+changes the entry: the start time of the run and a counter are appended to
+`--value` (`modified-1700000000-0`, `modified-1700000000-1`, ...).
+
 ### Number of entries, number of requests and run time
 
 By default the number of requests (`-n`) is also the number of entries the
