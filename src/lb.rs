@@ -12,12 +12,22 @@ use tokio::time::{timeout, Duration};
 
 #[derive(Debug, Args, Clone)]
 pub struct CommonArgs {
-    /// Number of parallel tasks (default: 10)
+    /// Number of parallel tasks
     #[arg(short, long, global = true, default_value_t = 2)]
     pub concurrency: usize,
-    /// Number of requests (default: 10)
+    /// Number of requests
     #[arg(short, long, global = true, default_value_t = 10)]
     pub number: usize,
+    /// Number of entries (cn=0 .. cn=N-1) the requests are spread over
+    /// [default: same as --number]
+    #[arg(short = 'e', long, global = true)]
+    pub entries: Option<usize>,
+    /// Run for this many seconds instead of sending --number requests
+    #[arg(short = 't', long = "time", global = true, value_name = "SECONDS")]
+    pub time: Option<f64>,
+    /// Print the results as one JSON object
+    #[arg(long, global = true)]
+    pub json: bool,
     /// bind DN (default: "cn=Manager,dc=example,dc=com")
     #[arg(short = 'D', long, global = true, default_value_t = String::from("cn=Manager,dc=example,dc=com"))]
     pub bind_dn: String,
@@ -30,6 +40,22 @@ pub struct CommonArgs {
     // URL (default: http://localhost:396)
     #[arg(index = 1, help = "")]
     pub url: String,
+}
+
+impl CommonArgs {
+    /// Size of the entry range (cn=0 .. cn=N-1) used by the requests
+    pub fn entries(&self) -> usize {
+        self.entries.unwrap_or(self.number)
+    }
+}
+
+/// Split `total` into `parts` contiguous ranges and return the `i`th one
+fn split_range(total: usize, parts: usize, i: usize) -> (usize, usize) {
+    let base = total / parts;
+    let remainder = total % parts;
+    let start = i * base + i.min(remainder);
+    let end = start + base + if i < remainder { 1 } else { 0 };
+    (start, end)
 }
 
 /// Trait for args that contain CommonArgs
@@ -69,6 +95,10 @@ pub struct BaseJob {
     pub histogram: Histogram,
     pub start_index: usize,
     pub end_index: usize,
+    /// Number of requests this task sends (ignored with a time limit)
+    pub num_requests: usize,
+    /// Stop after this long instead of after `num_requests`
+    pub time_limit: Option<Duration>,
 }
 
 impl BaseJob {
@@ -82,6 +112,20 @@ impl BaseJob {
                 .expect("Failed to create histogram"),
             start_index: 0,
             end_index: 0,
+            num_requests: 0,
+            time_limit: None,
+        }
+    }
+
+    /// Entry index for the next request of a sequential job.  It walks the
+    /// task's own range and starts over when there are more requests than
+    /// entries.
+    pub fn seq_index(&self) -> usize {
+        let len = self.end_index - self.start_index;
+        if len == 0 {
+            self.start_index
+        } else {
+            self.start_index + self.count % len
         }
     }
 
@@ -151,6 +195,12 @@ impl BaseJob {
 pub trait Job: Send + 'static {
     type Args: HasCommonArgs + Clone + Send + Sync + 'static;
 
+    /// Operation name used in the report
+    const NAME: &'static str;
+    /// The job touches each entry exactly once (add, delete), so the number
+    /// of requests cannot differ from the number of entries
+    const ONCE_PER_ENTRY: bool = false;
+
     fn new(tid: usize, args: &Self::Args) -> Self;
     fn args(&self) -> &Self::Args;
     fn base(&mut self) -> &mut BaseJob;
@@ -167,12 +217,19 @@ pub trait Job: Send + 'static {
     }
 
     async fn run(&mut self) -> TaskResult {
-        let base = self.base();
-        let num_requests = base.end_index - base.start_index;
+        let num_requests = self.base().num_requests;
+        let time_limit = self.base().time_limit;
 
         let start_time = Instant::now();
 
-        for _ in 0..num_requests {
+        loop {
+            let done = match time_limit {
+                Some(limit) => start_time.elapsed() >= limit,
+                None => self.base().count >= num_requests,
+            };
+            if done {
+                break;
+            }
             if self.request().await {
                 self.base().success += 1;
             }
@@ -191,6 +248,8 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
     let common = args.common();
     let c = common.concurrency;
     let n = common.number;
+    let entries = common.entries();
+    let time_limit = common.time.map(Duration::from_secs_f64);
     let (tx, mut rx) = mpsc::channel(c);
     let barrier = Arc::new(Barrier::new(c));
     let args = Arc::new(args.clone());
@@ -200,15 +259,20 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
         let tx = tx.clone();
         let args = args.clone();
 
-        // Calculate the range for this task
-        let base_per_task = n / c;
-        let remainder = n % c;
-        let start = i * base_per_task + i.min(remainder);
-        let end = start + base_per_task + if i < remainder { 1 } else { 0 };
+        // Requests and entries are both divided evenly between the tasks.
+        // With fewer entries than tasks, the tasks left without a range of
+        // their own share the whole range.
+        let (req_start, req_end) = split_range(n, c, i);
+        let (mut start, mut end) = split_range(entries, c, i);
+        if start == end {
+            (start, end) = (0, entries);
+        }
 
         tokio::spawn(async move {
             let mut job = J::new(i, &args);
             job.base().set_index_range(start, end);
+            job.base().num_requests = req_end - req_start;
+            job.base().time_limit = time_limit;
 
             if !job.connect().await {
                 return;
@@ -235,69 +299,189 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
 }
 
 /// Run benchmark and print report
-pub async fn run_job<J: Job>(args: &J::Args) {
+pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
     let common = args.common().clone();
-    let results = run_benchmark::<J>(args).await;
-    print_report(&results, common.concurrency, false);
-}
 
-/// Print benchmark report
-pub fn print_report(results: &[TaskResult], concurrency: usize, show_histogram: bool) {
-    if results.is_empty() {
-        eprintln!("No results received");
-        return;
+    if common.concurrency == 0 {
+        eprintln!("lb: --concurrency must be at least 1");
+        std::process::exit(2);
+    }
+    if let Some(t) = common.time {
+        if !t.is_finite() || t <= 0.0 {
+            eprintln!("lb: --time must be greater than 0");
+            std::process::exit(2);
+        }
+    }
+    if J::ONCE_PER_ENTRY {
+        if common.time.is_some() {
+            eprintln!("lb: --time cannot be used with {}", J::NAME);
+            std::process::exit(2);
+        }
+        if common.entries() != common.number {
+            eprintln!(
+                "lb: --entries cannot differ from --number with {}",
+                J::NAME
+            );
+            std::process::exit(2);
+        }
+    } else if common.entries() == 0 {
+        eprintln!("lb: --entries must be at least 1");
+        std::process::exit(2);
     }
 
-    // Find first start time and last end time
-    let first_time = results.iter().map(|r| r.start_time).min().unwrap();
-    let last_time = results.iter().map(|r| r.end_time).max().unwrap();
-    let taken_time = last_time.duration_since(first_time).as_secs_f64();
+    let results = run_benchmark::<J>(args).await;
+    if results.is_empty() {
+        eprintln!("No results received");
+        std::process::exit(1);
+    }
 
-    let total_request: usize = results.iter().map(|r| r.count).sum();
-    let success_request: usize = results.iter().map(|r| r.success).sum();
-    let success_rate = if total_request > 0 {
-        (success_request as f64 / total_request as f64 * 100.0) as i32
+    let report = Report::new(J::NAME, &common, &results);
+    if common.json {
+        report.print_json();
     } else {
-        0
-    };
+        report.print_text(verbose > 0);
+    }
+}
 
-    let rpq = if taken_time > 0.0 {
-        total_request as f64 / taken_time
-    } else {
-        0.0
-    };
+/// Percentiles shown in the report
+const PERCENTILES: [f64; 6] = [50.0, 75.0, 90.0, 95.0, 99.0, 99.9];
 
-    let tpr = if total_request > 0 {
-        concurrency as f64 * taken_time * 1000.0 / total_request as f64
-    } else {
-        0.0
-    };
-    let tpr_all = if total_request > 0 {
-        taken_time * 1000.0 / total_request as f64
-    } else {
-        0.0
-    };
+/// Aggregated results of all tasks
+pub struct Report {
+    operation: &'static str,
+    concurrency: usize,
+    tasks: usize,
+    entries: usize,
+    time_limit: Option<f64>,
+    total_request: usize,
+    success_request: usize,
+    taken_time: f64,
+    histogram: Histogram,
+}
 
-    // Print benchmark results
-    println!();
-    println!("=== Benchmark Results ===");
-    println!("Concurrency Level: {}", concurrency);
-    println!("Total Requests: {}", total_request);
-    println!("Success Requests: {}", success_request);
-    println!("Success Rate: {}%", success_rate);
-    println!("Time taken for tests: {:.3} seconds", taken_time);
-    println!("Requests per second: {:.2} [#/sec] (mean)", rpq);
-    println!("Time per request: {:.3} [ms] (mean)", tpr);
-    println!(
-        "Time per request: {:.3} [ms] (mean, across all concurrent requests)",
-        tpr_all
-    );
+impl Report {
+    pub fn new(operation: &'static str, common: &CommonArgs, results: &[TaskResult]) -> Self {
+        // Find first start time and last end time
+        let first_time = results.iter().map(|r| r.start_time).min().unwrap();
+        let last_time = results.iter().map(|r| r.end_time).max().unwrap();
 
-    if show_histogram {
-        let merged_histogram = merge_histograms(results);
+        Report {
+            operation,
+            concurrency: common.concurrency,
+            tasks: results.len(),
+            entries: common.entries(),
+            time_limit: common.time,
+            total_request: results.iter().map(|r| r.count).sum(),
+            success_request: results.iter().map(|r| r.success).sum(),
+            taken_time: last_time.duration_since(first_time).as_secs_f64(),
+            histogram: merge_histograms(results),
+        }
+    }
+
+    fn requests_per_sec(&self) -> f64 {
+        if self.taken_time > 0.0 {
+            self.total_request as f64 / self.taken_time
+        } else {
+            0.0
+        }
+    }
+
+    /// Mean time per request in ms, across all concurrent requests
+    fn time_per_request_all(&self) -> f64 {
+        if self.total_request > 0 {
+            self.taken_time * 1000.0 / self.total_request as f64
+        } else {
+            0.0
+        }
+    }
+
+    /// Latency in microseconds at the given percentile
+    fn percentile(&self, p: f64) -> Option<u64> {
+        match self.histogram.percentile(p) {
+            Ok(Some(bucket)) => Some((bucket.start() + bucket.end()) / 2),
+            _ => None,
+        }
+    }
+
+    /// Upper bound in microseconds of the slowest request
+    fn max_latency(&self) -> Option<u64> {
+        self.histogram
+            .iter()
+            .filter(|bucket| bucket.count() > 0)
+            .map(|bucket| bucket.end())
+            .last()
+    }
+
+    pub fn print_text(&self, show_histogram: bool) {
+        let success_rate = if self.total_request > 0 {
+            (self.success_request as f64 / self.total_request as f64 * 100.0) as i32
+        } else {
+            0
+        };
+        let tpr_all = self.time_per_request_all();
+
         println!();
-        println!("=== Latency Histogram ===");
-        print_histogram_stats(&merged_histogram);
+        println!("=== Benchmark Results ===");
+        println!("Concurrency Level: {}", self.concurrency);
+        println!("Total Requests: {}", self.total_request);
+        println!("Success Requests: {}", self.success_request);
+        println!("Success Rate: {}%", success_rate);
+        println!("Time taken for tests: {:.3} seconds", self.taken_time);
+        println!(
+            "Requests per second: {:.2} [#/sec] (mean)",
+            self.requests_per_sec()
+        );
+        println!(
+            "Time per request: {:.3} [ms] (mean)",
+            tpr_all * self.concurrency as f64
+        );
+        println!(
+            "Time per request: {:.3} [ms] (mean, across all concurrent requests)",
+            tpr_all
+        );
+
+        if show_histogram {
+            println!();
+            println!("=== Latency Histogram ===");
+            print_histogram_stats(&self.histogram);
+        }
+    }
+
+    pub fn print_json(&self) {
+        fn opt<T: std::fmt::Display>(v: Option<T>) -> String {
+            match v {
+                Some(v) => v.to_string(),
+                None => "null".to_string(),
+            }
+        }
+
+        let mut latency: Vec<String> = PERCENTILES
+            .iter()
+            .map(|p| format!("\"p{}\":{}", p, opt(self.percentile(*p))))
+            .collect();
+        latency.push(format!("\"max\":{}", opt(self.max_latency())));
+
+        println!(
+            concat!(
+                "{{\"operation\":\"{}\",\"concurrency\":{},\"tasks\":{},",
+                "\"entries\":{},\"time_limit_sec\":{},",
+                "\"requests\":{},\"success\":{},\"failed\":{},",
+                "\"duration_sec\":{:.6},\"requests_per_sec\":{:.2},",
+                "\"time_per_request_ms\":{:.6},\"latency_us\":{{{}}}}}"
+            ),
+            self.operation,
+            self.concurrency,
+            self.tasks,
+            self.entries,
+            opt(self.time_limit),
+            self.total_request,
+            self.success_request,
+            self.total_request - self.success_request,
+            self.taken_time,
+            self.requests_per_sec(),
+            self.time_per_request_all() * self.concurrency as f64,
+            latency.join(",")
+        );
     }
 }
 
@@ -330,10 +514,9 @@ fn print_histogram_stats(histogram: &Histogram) {
     }
 
     // Print percentiles
-    let percentiles = [50.0, 75.0, 90.0, 95.0, 99.0, 99.9];
     println!();
     println!("Percentile Latencies:");
-    for p in percentiles {
+    for p in PERCENTILES {
         if let Ok(Some(bucket)) = histogram.percentile(p) {
             let mid = (bucket.start() + bucket.end()) / 2;
             let (val, unit) = format_latency(mid);

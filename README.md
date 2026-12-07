@@ -148,5 +148,45 @@ cn=1,dc=example,dc=com
 cn=999,dc=example,dc=com
 ~~~
 
+### Number of entries, number of requests and run time
+
+By default the number of requests (`-n`) is also the number of entries the
+requests are spread over (`cn=0` to `cn=N-1`).
+Use `-e` to give the number of entries separately, so that a benchmark can
+send more requests than there are entries.
+
+~~~
+$ lb add -c 10 -n 1000 ldap://localhost/
+$ lb search -c 10 -n 100000 -e 1000 ldap://localhost/
+~~~
+
+Use `-t` to run for a number of seconds instead of a number of requests.
+
+~~~
+$ lb search -c 10 -t 5 -e 1000 ldap://localhost/
+~~~
+
+With `-e` or `-t`:
+- bind and search pick random entries from `cn=0` to `cn=E-1`.
+- modify and passmod walk the range of each task and start over at its end.
+- add and delete handle each entry exactly once, so they accept neither `-t`
+  nor an `-e` different from `-n`.
+
+### Output
+
+`-v` adds the latency percentiles and a latency histogram to the report.
+
+`--json` prints the results as one JSON object, for scripts.
+Latencies are in microseconds.
+
+~~~
+$ lb search -c 4 -t 1 -e 1000 --json ldap://localhost/
+{"operation":"search","concurrency":4,"tasks":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
+~~~
+
+`tasks` is the number of tasks that connected and ran.
+It is smaller than `concurrency` when some of them failed to connect or bind.
+lb exits with status 1 when no task could run.
+
 ## TODO
 * modrdn benchmarking

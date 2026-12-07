@@ -33,6 +33,7 @@ pub struct ModifyJob {
 #[async_trait]
 impl Job for ModifyJob {
     type Args = ModifyArgs;
+    const NAME: &'static str = "modify";
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         ModifyJob {
@@ -55,7 +56,7 @@ impl Job for ModifyJob {
     }
 
     async fn request(&mut self) -> bool {
-        let cn = self.base.start_index + self.base.count;
+        let cn = self.base.seq_index();
         let dn = format!("cn={},{}", cn, self.args.common.base_dn);
         let mods = vec![Mod::Replace(
             &self.args.attr,

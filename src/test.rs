@@ -25,6 +25,7 @@ pub struct TestJob {
 #[async_trait]
 impl Job for TestJob {
     type Args = TestArgs;
+    const NAME: &'static str = "test";
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         TestJob {

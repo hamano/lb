@@ -29,6 +29,8 @@ pub struct AddJob {
 #[async_trait]
 impl Job for AddJob {
     type Args = AddArgs;
+    const NAME: &'static str = "add";
+    const ONCE_PER_ENTRY: bool = true;
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         AddJob {

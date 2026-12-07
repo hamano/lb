@@ -46,25 +46,25 @@ async fn main() {
     let cli = Cli::parse();
     match cli.command {
         Commands::Bind(args) => {
-            run_job::<bind::BindJob>(&args).await;
+            run_job::<bind::BindJob>(&args, cli.verbose).await;
         }
         Commands::Add(args) => {
-            run_job::<add::AddJob>(&args).await;
+            run_job::<add::AddJob>(&args, cli.verbose).await;
         }
         Commands::Search(args) => {
-            run_job::<search::SearchJob>(&args).await;
+            run_job::<search::SearchJob>(&args, cli.verbose).await;
         }
         Commands::Modify(args) => {
-            run_job::<modify::ModifyJob>(&args).await;
+            run_job::<modify::ModifyJob>(&args, cli.verbose).await;
         }
         Commands::Delete(args) => {
-            run_job::<delete::DeleteJob>(&args).await;
+            run_job::<delete::DeleteJob>(&args, cli.verbose).await;
         }
         Commands::Passmod(args) => {
-            run_job::<passmod::PassmodJob>(&args).await;
+            run_job::<passmod::PassmodJob>(&args, cli.verbose).await;
         }
         Commands::Test(args) => {
-            run_job::<test::TestJob>(&args).await;
+            run_job::<test::TestJob>(&args, cli.verbose).await;
         }
         Commands::Base(args) => {
             base::run(&args).await;

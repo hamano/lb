@@ -25,7 +25,7 @@ pub struct BindJob {
 impl BindJob {
     fn generate_dn(&self) -> String {
         let mut rng = rand::rng();
-        let n = self.args.common.number;
+        let n = self.args.common.entries();
         let id = if n > 0 {
             rng.random_range(0..n)
         } else {
@@ -46,6 +46,7 @@ impl BindJob {
 #[async_trait]
 impl Job for BindJob {
     type Args = BindArgs;
+    const NAME: &'static str = "bind";
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         BindJob {

@@ -33,6 +33,7 @@ pub struct PassmodJob {
 #[async_trait]
 impl Job for PassmodJob {
     type Args = PassmodArgs;
+    const NAME: &'static str = "passmod";
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         PassmodJob {
@@ -55,7 +56,7 @@ impl Job for PassmodJob {
     }
 
     async fn request(&mut self) -> bool {
-        let cn = self.base.start_index + self.base.count;
+        let cn = self.base.seq_index();
         let user_dn = format!("cn={},{}", cn, self.args.common.base_dn);
 
         if let Some(ref mut ldap) = self.base.ldap {

@@ -58,7 +58,7 @@ pub struct SearchJob {
 impl SearchJob {
     fn generate_filter(&self) -> String {
         let mut rng = rand::rng();
-        let n = self.args.common.number;
+        let n = self.args.common.entries();
         let id = if n > 0 {
             rng.random_range(0..n)
         } else {
@@ -71,6 +71,7 @@ impl SearchJob {
 #[async_trait]
 impl Job for SearchJob {
     type Args = SearchArgs;
+    const NAME: &'static str = "search";
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         let attrs: Vec<String> = args

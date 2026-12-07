@@ -24,6 +24,8 @@ pub struct DeleteJob {
 #[async_trait]
 impl Job for DeleteJob {
     type Args = DeleteArgs;
+    const NAME: &'static str = "delete";
+    const ONCE_PER_ENTRY: bool = true;
 
     fn new(tid: usize, args: &Self::Args) -> Self {
         DeleteJob {
