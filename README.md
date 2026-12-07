@@ -181,14 +181,15 @@ Latencies are in microseconds.
 
 ~~~
 $ lb search -c 4 -t 1 -e 1000 --json ldap://localhost/
-{"operation":"search","concurrency":4,"tasks":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
+{"operation":"search","concurrency":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
 ~~~
 
-`tasks` is the number of tasks that connected and ran.
-It is smaller than `concurrency` when some of them failed to connect or bind.
-lb exits with status 1 when no task could run.
+### Errors
 
-lb exits with status 1 when any request failed.
+The measurement starts after all tasks have connected and bound.
+If any task fails to do so, lb measures nothing and exits with status 1.
+
+lb also exits with status 1 when any request failed.
 
 ## TODO
 * modrdn benchmarking

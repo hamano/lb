@@ -7,8 +7,8 @@ use ldap3::LdapConnAsync;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
-use tokio::sync::Barrier;
-use tokio::time::{timeout, Duration};
+use tokio::sync::watch;
+use tokio::time::Duration;
 
 #[derive(Debug, Args, Clone)]
 pub struct CommonArgs {
@@ -244,19 +244,25 @@ pub trait Job: Send + 'static {
 }
 
 /// Run benchmark with the given job type
-pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
+///
+/// The measurement starts only after every task has connected and finished
+/// its preparation (usually a bind).  If any of them fails, nothing is
+/// measured and the number of failed tasks is returned as the error.
+pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, usize> {
     let common = args.common();
     let c = common.concurrency;
     let n = common.number;
     let entries = common.entries();
     let time_limit = common.time.map(Duration::from_secs_f64);
     let (tx, mut rx) = mpsc::channel(c);
-    let barrier = Arc::new(Barrier::new(c));
+    let (ready_tx, mut ready_rx) = mpsc::channel(c);
+    let (start_tx, start_rx) = watch::channel(false);
     let args = Arc::new(args.clone());
 
     for i in 0..c {
-        let barrier = barrier.clone();
         let tx = tx.clone();
+        let ready_tx = ready_tx.clone();
+        let mut start_rx = start_rx.clone();
         let args = args.clone();
 
         // Requests and entries are both divided evenly between the tasks.
@@ -274,15 +280,18 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
             job.base().num_requests = req_end - req_start;
             job.base().time_limit = time_limit;
 
-            if !job.connect().await {
-                return;
-            }
-            if !job.prepare().await {
+            let ready = job.connect().await && job.prepare().await;
+            let _ = ready_tx.send(ready).await;
+            drop(ready_tx);
+            if !ready {
                 return;
             }
 
-            // Wait for all tasks to be ready, but don't block forever.
-            let _ = timeout(Duration::from_secs(10), barrier.wait()).await;
+            // Wait until all tasks are ready.  The sender is dropped without
+            // a signal when another task failed.
+            if start_rx.changed().await.is_err() {
+                return;
+            }
 
             let result = job.run().await;
             let _ = tx.send(result).await;
@@ -290,12 +299,26 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Vec<TaskResult> {
     }
 
     drop(tx);
+    drop(ready_tx);
+
+    // Every task reports exactly once.  Do not wait for the channel to
+    // close: the tasks that are ready keep their sender until they start.
+    let mut failed = 0;
+    for _ in 0..c {
+        if ready_rx.recv().await != Some(true) {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        return Err(failed);
+    }
+    let _ = start_tx.send(true);
 
     let mut results = Vec::new();
     while let Some(result) = rx.recv().await {
         results.push(result);
     }
-    results
+    Ok(results)
 }
 
 /// Run benchmark and print report
@@ -329,7 +352,16 @@ pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
         std::process::exit(2);
     }
 
-    let results = run_benchmark::<J>(args).await;
+    let results = match run_benchmark::<J>(args).await {
+        Ok(results) => results,
+        Err(failed) => {
+            eprintln!(
+                "lb: {} of {} tasks failed to connect or bind, nothing was measured",
+                failed, common.concurrency
+            );
+            std::process::exit(1);
+        }
+    };
     if results.is_empty() {
         eprintln!("No results received");
         std::process::exit(1);
@@ -354,7 +386,6 @@ const PERCENTILES: [f64; 6] = [50.0, 75.0, 90.0, 95.0, 99.0, 99.9];
 pub struct Report {
     operation: &'static str,
     concurrency: usize,
-    tasks: usize,
     entries: usize,
     time_limit: Option<f64>,
     total_request: usize,
@@ -372,7 +403,6 @@ impl Report {
         Report {
             operation,
             concurrency: common.concurrency,
-            tasks: results.len(),
             entries: common.entries(),
             time_limit: common.time,
             total_request: results.iter().map(|r| r.count).sum(),
@@ -472,7 +502,7 @@ impl Report {
 
         println!(
             concat!(
-                "{{\"operation\":\"{}\",\"concurrency\":{},\"tasks\":{},",
+                "{{\"operation\":\"{}\",\"concurrency\":{},",
                 "\"entries\":{},\"time_limit_sec\":{},",
                 "\"requests\":{},\"success\":{},\"failed\":{},",
                 "\"duration_sec\":{:.6},\"requests_per_sec\":{:.2},",
@@ -480,7 +510,6 @@ impl Report {
             ),
             self.operation,
             self.concurrency,
-            self.tasks,
             self.entries,
             opt(self.time_limit),
             self.total_request,
