@@ -341,6 +341,10 @@ pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
     } else {
         report.print_text(verbose > 0);
     }
+
+    if report.failed_request() > 0 {
+        std::process::exit(1);
+    }
 }
 
 /// Percentiles shown in the report
@@ -376,6 +380,11 @@ impl Report {
             taken_time: last_time.duration_since(first_time).as_secs_f64(),
             histogram: merge_histograms(results),
         }
+    }
+
+    /// Number of requests that failed
+    pub fn failed_request(&self) -> usize {
+        self.total_request - self.success_request
     }
 
     fn requests_per_sec(&self) -> f64 {
@@ -476,7 +485,7 @@ impl Report {
             opt(self.time_limit),
             self.total_request,
             self.success_request,
-            self.total_request - self.success_request,
+            self.failed_request(),
             self.taken_time,
             self.requests_per_sec(),
             self.time_per_request_all() * self.concurrency as f64,

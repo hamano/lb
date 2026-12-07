@@ -188,5 +188,7 @@ $ lb search -c 4 -t 1 -e 1000 --json ldap://localhost/
 It is smaller than `concurrency` when some of them failed to connect or bind.
 lb exits with status 1 when no task could run.
 
+lb exits with status 1 when any request failed.
+
 ## TODO
 * modrdn benchmarking
