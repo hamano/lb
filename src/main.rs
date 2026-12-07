@@ -17,6 +17,7 @@ use lb::run_job;
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+    /// Show the latency percentiles and histogram
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
 }

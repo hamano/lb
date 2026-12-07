@@ -28,17 +28,17 @@ pub struct CommonArgs {
     /// Print the results as one JSON object
     #[arg(long, global = true)]
     pub json: bool,
-    /// bind DN (default: "cn=Manager,dc=example,dc=com")
+    /// DN to bind as.  The bind benchmark binds as cn=<index> under its parent
     #[arg(short = 'D', long, global = true, default_value_t = String::from("cn=Manager,dc=example,dc=com"))]
     pub bind_dn: String,
-    /// bind PW (default: "secret")
+    /// Password of the bind DN (of the entries for the bind benchmark)
     #[arg(short = 'w', long, global = true, default_value_t = String::from("secret"))]
     pub bind_pw: String,
-    /// Base DN for entries
+    /// Base DN the entries are placed under
     #[arg(short = 'b', long, global = true, default_value_t = String::from("dc=example,dc=com"))]
     pub base_dn: String,
-    // URL (default: http://localhost:396)
-    #[arg(index = 1, help = "")]
+    /// LDAP URL of the server, e.g. ldap://localhost/ or ldaps://ldap.example.com:636/
+    #[arg(index = 1, value_name = "URL")]
     pub url: String,
 }
 
