@@ -127,6 +127,14 @@ For example, with `-n 1000`, searches are performed with random filters:
 (cn=999)
 ~~~
 
+By default the search requests no attributes (`1.1`), so only the DN of each
+entry is returned.
+Use `-a` to request attributes.
+
+~~~
+$ lb search -c 10 -n 1000 -a cn,sn ldap://localhost/
+~~~
+
 ### MODIFY Benchmarking
 
 ~~~

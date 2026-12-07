@@ -38,8 +38,8 @@ pub struct SearchArgs {
     #[arg(short = 'f', long, default_value = "(objectClass=*)")]
     pub filter: String,
 
-    /// Attributes to retrieve (comma-separated)
-    #[arg(short = 'a', long, default_value = "dn")]
+    /// Attributes to retrieve (comma-separated), "1.1" for no attributes
+    #[arg(short = 'a', long, default_value = "1.1")]
     pub attributes: String,
 }
 
