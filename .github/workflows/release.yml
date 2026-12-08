@@ -14,7 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout
@@ -22,23 +28,28 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --target ${{ matrix.target }}
 
+      # lb-<version>-<target>.tar.gz (.zip for Windows), e.g.
+      # lb-2.0.3-x86_64-unknown-linux-gnu.tar.gz
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
-          OUT_NAME="lb-${{ runner.os }}-${{ runner.arch }}"
-          tar -czf "${OUT_NAME}.tar.gz" -C target/release lb
+          OUT_NAME="lb-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          tar -czf "${OUT_NAME}.tar.gz" -C target/${{ matrix.target }}/release lb
           echo "ASSET_PATH=${OUT_NAME}.tar.gz" >> "$GITHUB_ENV"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $outName = "lb-${{ runner.os }}-${{ runner.arch }}"
-          Compress-Archive -Path target/release/lb.exe -DestinationPath "$outName.zip"
+          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          $outName = "lb-$version-${{ matrix.target }}"
+          Compress-Archive -Path target/${{ matrix.target }}/release/lb.exe -DestinationPath "$outName.zip"
           "ASSET_PATH=$outName.zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Release
