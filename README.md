@@ -182,6 +182,22 @@ With `-t`:
 - modify and passmod walk the range of each task and start over at its end.
 - add and delete handle each entry exactly once, so they do not accept `-t`.
 
+### Threads
+
+The tasks run on threads of their own, one thread for each task, at most
+one per CPU.  A request and its response are handled on the same thread,
+so lb spends little CPU per request and adds little to the latency it
+measures.
+
+`--threads` sets the number of threads.
+
+~~~
+$ lb search -c 32 --threads 8 -n 1000 -t 5 ldap://localhost/
+~~~
+
+Keep an eye on the CPU of the client: when it is busy, lb itself limits the
+results.
+
 ### Output
 
 `-v` adds the latency percentiles and a latency histogram to the report.
@@ -191,7 +207,7 @@ Latencies are in microseconds.
 
 ~~~
 $ lb search -c 4 -n 1000 -t 1 --json ldap://localhost/
-{"operation":"search","concurrency":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
+{"operation":"search","concurrency":4,"threads":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
 ~~~
 
 ### TLS

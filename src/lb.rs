@@ -15,6 +15,10 @@ pub struct CommonArgs {
     /// Number of parallel tasks
     #[arg(short, long, global = true, default_value_t = 2)]
     pub concurrency: usize,
+    /// Number of threads that run the tasks (default: one per task, at
+    /// most one per CPU)
+    #[arg(long, global = true)]
+    pub threads: Option<usize>,
     /// Number of entries to work on (cn=0 .. cn=N-1), and number of requests
     #[arg(short, long, global = true, default_value_t = 10)]
     pub number: usize,
@@ -45,6 +49,18 @@ fn split_range(total: usize, parts: usize, i: usize) -> (usize, usize) {
     let start = i * base + i.min(remainder);
     let end = start + base + if i < remainder { 1 } else { 0 };
     (start, end)
+}
+
+/// Number of threads for `concurrency` tasks: one for each task, at most one
+/// per CPU.  With more tasks than CPUs the tasks share the threads.
+pub fn thread_count(common: &CommonArgs) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let threads = common
+        .threads
+        .unwrap_or_else(|| common.concurrency.min(cpus));
+    threads.clamp(1, common.concurrency.max(1))
 }
 
 /// Trait for args that contain CommonArgs
@@ -247,6 +263,15 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
     let (start_tx, start_rx) = watch::channel(false);
     let args = Arc::new(args.clone());
 
+    // Each thread runs its tasks, and the connections they drive, on a
+    // runtime of its own.  A request and its response are then handled on
+    // the same thread: tokio's multi-threaded scheduler would wake the task
+    // and the connection on different threads, which doubles the CPU lb
+    // spends per request and adds to the latency it measures.
+    let nthreads = thread_count(common);
+    type Task = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+    let mut shards: Vec<Vec<Task>> = (0..nthreads).map(|_| Vec::new()).collect();
+
     for i in 0..c {
         let tx = tx.clone();
         let ready_tx = ready_tx.clone();
@@ -264,7 +289,7 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
             (start, end) = (0, n);
         }
 
-        tokio::spawn(async move {
+        shards[i % nthreads].push(Box::pin(async move {
             let mut job = J::new(i, &args);
             job.base().set_index_range(start, end);
             job.base().num_requests = num_requests;
@@ -285,7 +310,25 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
 
             let result = job.run().await;
             let _ = tx.send(result).await;
-        });
+        }));
+    }
+
+    for (t, tasks) in shards.into_iter().enumerate() {
+        std::thread::Builder::new()
+            .name(format!("lb-{}", t))
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("Failed to create the runtime")
+                    .block_on(async move {
+                        let handles: Vec<_> = tasks.into_iter().map(tokio::spawn).collect();
+                        for handle in handles {
+                            let _ = handle.await;
+                        }
+                    });
+            })
+            .expect("Failed to start a thread");
     }
 
     drop(tx);
@@ -317,6 +360,10 @@ pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
 
     if common.concurrency == 0 {
         eprintln!("lb: --concurrency must be at least 1");
+        std::process::exit(2);
+    }
+    if common.threads == Some(0) {
+        eprintln!("lb: --threads must be at least 1");
         std::process::exit(2);
     }
     if let Some(t) = common.time {
@@ -368,6 +415,7 @@ const PERCENTILES: [f64; 6] = [50.0, 75.0, 90.0, 95.0, 99.0, 99.9];
 pub struct Report {
     operation: &'static str,
     concurrency: usize,
+    threads: usize,
     entries: usize,
     time_limit: Option<f64>,
     total_request: usize,
@@ -385,6 +433,7 @@ impl Report {
         Report {
             operation,
             concurrency: common.concurrency,
+            threads: thread_count(common),
             entries: common.number,
             time_limit: common.time,
             total_request: results.iter().map(|r| r.count).sum(),
@@ -446,6 +495,7 @@ impl Report {
         println!();
         println!("=== Benchmark Results ===");
         println!("Concurrency Level: {}", self.concurrency);
+        println!("Threads: {}", self.threads);
         println!("Total Requests: {}", self.total_request);
         println!("Success Requests: {}", self.success_request);
         println!("Success Rate: {:.2}%", success_rate);
@@ -486,7 +536,7 @@ impl Report {
 
         println!(
             concat!(
-                "{{\"operation\":\"{}\",\"concurrency\":{},",
+                "{{\"operation\":\"{}\",\"concurrency\":{},\"threads\":{},",
                 "\"entries\":{},\"time_limit_sec\":{},",
                 "\"requests\":{},\"success\":{},\"failed\":{},",
                 "\"duration_sec\":{:.6},\"requests_per_sec\":{:.2},",
@@ -494,6 +544,7 @@ impl Report {
             ),
             self.operation,
             self.concurrency,
+            self.threads,
             self.entries,
             opt(self.time_limit),
             self.total_request,

@@ -58,10 +58,15 @@ fn reset_sigpipe() {}
 
 fn main() {
     reset_sigpipe();
-    run();
+    // The connections run on threads of their own (see lb::run_benchmark);
+    // this one only starts them and collects the results.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to create the runtime")
+        .block_on(run());
 }
 
-#[tokio::main]
 async fn run() {
     let cli = Cli::parse();
     match cli.command {
