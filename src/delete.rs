@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use clap::Args;
 use std::time::Instant;
 
-use crate::lb::{BaseJob, CommonArgs, HasCommonArgs, Job};
+use crate::lb::{check_rc, BaseJob, CommonArgs, HasCommonArgs, Job};
 
 #[derive(Debug, Args, Clone)]
 pub struct DeleteArgs {
@@ -50,23 +50,15 @@ impl Job for DeleteJob {
     async fn request(&mut self) -> bool {
         let cn = self.base.start_index + self.base.count;
         let dn = format!("cn={},{}", cn, self.args.common.base_dn);
-
-        if let Some(ref mut ldap) = self.base.ldap {
-            let start_time = Instant::now();
-            let result = ldap.delete(&dn).await;
-            let duration = start_time.elapsed();
-
-            self.base.record_latency(duration.as_micros() as u64);
-
-            match result {
-                Ok(res) => res.rc == 0,
-                Err(e) => {
-                    eprintln!("delete error: {}", e);
-                    false
-                }
-            }
-        } else {
-            false
-        }
+        let Some(ldap) = self.base.ldap() else {
+            return false;
+        };
+        let start = Instant::now();
+        let result = ldap.delete(&dn).await;
+        let outcome = match result {
+            Ok(res) => check_rc(&res),
+            Err(e) => Err(e.into()),
+        };
+        self.base.done(start, outcome)
     }
 }

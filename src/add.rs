@@ -3,7 +3,7 @@ use clap::Args;
 use std::time::Instant;
 use uuid::Uuid;
 
-use crate::lb::{BaseJob, CommonArgs, HasCommonArgs, Job};
+use crate::lb::{check_rc, BaseJob, CommonArgs, HasCommonArgs, Job};
 
 #[derive(Debug, Args, Clone)]
 pub struct AddArgs {
@@ -68,23 +68,15 @@ impl Job for AddJob {
             ("sn", vec![tid_str.as_str()].into_iter().collect()),
             ("userPassword", vec!["password"].into_iter().collect()),
         ];
-
-        if let Some(ref mut ldap) = self.base.ldap {
-            let start_time = Instant::now();
-            let result = ldap.add(&dn, attrs).await;
-            let duration = start_time.elapsed();
-
-            self.base.record_latency(duration.as_micros() as u64);
-
-            match result {
-                Ok(res) => res.rc == 0,
-                Err(e) => {
-                    eprintln!("add error: {}", e);
-                    false
-                }
-            }
-        } else {
-            false
-        }
+        let Some(ldap) = self.base.ldap() else {
+            return false;
+        };
+        let start = Instant::now();
+        let result = ldap.add(&dn, attrs).await;
+        let outcome = match result {
+            Ok(res) => check_rc(&res),
+            Err(e) => Err(e.into()),
+        };
+        self.base.done(start, outcome)
     }
 }

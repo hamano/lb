@@ -116,7 +116,8 @@ $ lb search -c 10 -n 1000 -s sub ldap://localhost/
 ~~~
 
 This command makes 1000 search requests with 10 concurrent tasks.
-Each task randomly selects entries from cn=0 to cn=(n-1) for search filters.
+The filter is `(cn=%d)` by default.  Every `%d` is replaced with a random
+entry number from 0 to n-1, drawn again for each request.
 
 For example, with `-n 1000`, searches are performed with random filters:
 ~~~
@@ -134,6 +135,16 @@ Use `-a` to request attributes.
 ~~~
 $ lb search -c 10 -n 1000 -a cn,sn ldap://localhost/
 ~~~
+
+Use `-f` for another filter, and `-s` for the scope (`base`, `one` or `sub`).
+
+~~~
+$ lb search -c 10 -n 1000 -f '(&(objectClass=person)(cn=%d))' ldap://localhost/
+~~~
+
+A search counts as failed when the result code is not success, and also when
+it returns no entry: the benchmark is meant to read entries, and an empty
+result usually means that the entries were not loaded.
 
 ### MODIFY Benchmarking
 
@@ -207,7 +218,7 @@ Latencies are in microseconds.
 
 ~~~
 $ lb search -c 4 -n 1000 -t 1 --json ldap://localhost/
-{"operation":"search","concurrency":4,"threads":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
+{"operation":"search","concurrency":4,"threads":4,"entries":1000,"time_limit_sec":1,"requests":12541,"success":12541,"failed":0,"errors":{},"duration_sec":1.000383,"requests_per_sec":12536.20,"time_per_request_ms":0.319076,"latency_us":{"p50":304,"p75":344,"p90":388,"p95":420,"p99":498,"p99.9":1243,"max":3167}}
 ~~~
 
 ### TLS
@@ -232,6 +243,22 @@ The measurement starts after all tasks have connected and bound.
 If any task fails to do so, lb measures nothing and exits with status 1.
 
 lb also exits with status 1 when any request failed.
+
+Failed requests are counted by reason: the LDAP result code (`rc=32`),
+`timeout`, `io`, `no entries` (a search that found nothing) or `error`.
+The report shows the counts, and `--json` has them in `errors`.
+Only the first ten failures are printed in full.
+
+~~~
+$ lb modify -c 4 -n 2000 --json ldap://localhost/
+task[2]: request failed: rc=32
+...
+{"operation":"modify",...,"requests":2000,"success":1000,"failed":1000,"errors":{"rc=32":1000},...}
+~~~
+
+A request that has no response after 60 seconds fails with `timeout`, and
+the task goes on with the next one.  `--timeout` sets the number of seconds;
+`--timeout 0` waits forever.
 
 ## TODO
 * modrdn benchmarking

@@ -3,7 +3,7 @@ use clap::Args;
 use rand::Rng;
 use std::time::Instant;
 
-use crate::lb::{BaseJob, CommonArgs, HasCommonArgs, Job};
+use crate::lb::{check_rc, BaseJob, CommonArgs, HasCommonArgs, Job};
 
 #[derive(Debug, Args, Clone)]
 pub struct BindArgs {
@@ -69,19 +69,15 @@ impl Job for BindJob {
 
     async fn request(&mut self) -> bool {
         let dn = self.generate_dn();
-        if let Some(ref mut ldap) = self.base.ldap {
-            let start_time = Instant::now();
-            let result = ldap.simple_bind(&dn, &self.args.common.bind_pw).await;
-            let duration = start_time.elapsed();
-
-            self.base.record_latency(duration.as_micros() as u64);
-
-            match result {
-                Ok(res) => res.rc == 0,
-                Err(_) => false,
-            }
-        } else {
-            false
-        }
+        let Some(ldap) = self.base.ldap() else {
+            return false;
+        };
+        let start = Instant::now();
+        let result = ldap.simple_bind(&dn, &self.args.common.bind_pw).await;
+        let outcome = match result {
+            Ok(res) => check_rc(&res),
+            Err(e) => Err(e.into()),
+        };
+        self.base.done(start, outcome)
     }
 }

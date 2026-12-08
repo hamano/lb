@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use clap::Args;
 use histogram::Histogram;
 use ldap3::LdapConnAsync;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -25,6 +27,10 @@ pub struct CommonArgs {
     /// Keep sending requests for this many seconds instead of --number times
     #[arg(short = 't', long = "time", global = true, value_name = "SECONDS")]
     pub time: Option<f64>,
+    /// Give up on a request that has no response after this many seconds
+    /// (0: wait forever)
+    #[arg(long, global = true, value_name = "SECONDS", default_value_t = 60.0)]
+    pub timeout: f64,
     /// Print the results as one JSON object
     #[arg(long, global = true)]
     pub json: bool,
@@ -68,6 +74,50 @@ pub trait HasCommonArgs {
     fn common(&self) -> &CommonArgs;
 }
 
+/// Why a request failed.  The requests are counted by `reason`; `detail` is
+/// shown for the first few of them.
+pub struct Failure {
+    pub reason: String,
+    pub detail: String,
+}
+
+impl Failure {
+    pub fn new(reason: &str, detail: impl Into<String>) -> Self {
+        Failure {
+            reason: reason.to_string(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// A result code other than success is a failure
+pub fn check_rc(res: &ldap3::LdapResult) -> Result<(), Failure> {
+    if res.rc == 0 {
+        Ok(())
+    } else {
+        Err(Failure {
+            reason: format!("rc={}", res.rc),
+            detail: res.text.clone(),
+        })
+    }
+}
+
+impl From<ldap3::LdapError> for Failure {
+    fn from(e: ldap3::LdapError) -> Self {
+        let reason = match e {
+            ldap3::LdapError::Timeout { .. } => "timeout",
+            ldap3::LdapError::Io { .. } => "io",
+            _ => "error",
+        };
+        Failure::new(reason, e.to_string())
+    }
+}
+
+/// Failures are counted in the report; only the first few are printed, so
+/// that a run where everything fails does not flood the terminal.
+const SHOWN_FAILURES: usize = 10;
+static FAILURES_SHOWN: AtomicUsize = AtomicUsize::new(0);
+
 // Histogram configuration
 pub const HISTOGRAM_GROUPING_POWER: u8 = 7;
 pub const HISTOGRAM_MAX_VALUE_POWER: u8 = 32;
@@ -82,6 +132,8 @@ pub struct TaskResult {
     pub start_time: Instant,
     pub end_time: Instant,
     pub histogram_data: Vec<u64>,
+    /// Number of failed requests by reason
+    pub errors: BTreeMap<String, usize>,
 }
 
 impl TaskResult {
@@ -104,6 +156,10 @@ pub struct BaseJob {
     pub num_requests: usize,
     /// Stop after this long instead of after `num_requests`
     pub time_limit: Option<Duration>,
+    /// Give up on a request after this long
+    pub timeout: Option<Duration>,
+    /// Number of failed requests by reason
+    pub errors: BTreeMap<String, usize>,
 }
 
 impl BaseJob {
@@ -119,6 +175,8 @@ impl BaseJob {
             end_index: 0,
             num_requests: 0,
             time_limit: None,
+            timeout: None,
+            errors: BTreeMap::new(),
         }
     }
 
@@ -179,8 +237,38 @@ impl BaseJob {
         }
     }
 
+    /// The connection for the next request, with the request timeout set
+    pub fn ldap(&mut self) -> Option<&mut ldap3::Ldap> {
+        let timeout = self.timeout;
+        let ldap = self.ldap.as_mut()?;
+        if let Some(timeout) = timeout {
+            ldap.with_timeout(timeout);
+        }
+        Some(ldap)
+    }
+
     pub fn record_latency(&mut self, duration_us: u64) {
         let _ = self.histogram.increment(duration_us);
+    }
+
+    /// Record a request that was sent at `start`: its latency and, when it
+    /// failed, the reason.  Returns whether it succeeded.
+    pub fn done(&mut self, start: Instant, outcome: Result<(), Failure>) -> bool {
+        self.record_latency(start.elapsed().as_micros() as u64);
+        match outcome {
+            Ok(()) => true,
+            Err(f) => {
+                if FAILURES_SHOWN.fetch_add(1, Ordering::Relaxed) < SHOWN_FAILURES {
+                    if f.detail.is_empty() {
+                        eprintln!("task[{}]: request failed: {}", self.tid, f.reason);
+                    } else {
+                        eprintln!("task[{}]: request failed: {}: {}", self.tid, f.reason, f.detail);
+                    }
+                }
+                *self.errors.entry(f.reason).or_insert(0) += 1;
+                false
+            }
+        }
     }
 
     pub fn to_result(&self, start_time: Instant, end_time: Instant) -> TaskResult {
@@ -191,6 +279,7 @@ impl BaseJob {
             start_time,
             end_time,
             histogram_data: self.histogram.as_slice().to_vec(),
+            errors: self.errors.clone(),
         }
     }
 }
@@ -258,6 +347,7 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
     let c = common.concurrency;
     let n = common.number;
     let time_limit = common.time.map(Duration::from_secs_f64);
+    let timeout = (common.timeout > 0.0).then(|| Duration::from_secs_f64(common.timeout));
     let (tx, mut rx) = mpsc::channel(c);
     let (ready_tx, mut ready_rx) = mpsc::channel(c);
     let (start_tx, start_rx) = watch::channel(false);
@@ -294,6 +384,7 @@ pub async fn run_benchmark<J: Job>(args: &J::Args) -> Result<Vec<TaskResult>, us
             job.base().set_index_range(start, end);
             job.base().num_requests = num_requests;
             job.base().time_limit = time_limit;
+            job.base().timeout = timeout;
 
             let ready = job.connect().await && job.prepare().await;
             let _ = ready_tx.send(ready).await;
@@ -372,6 +463,10 @@ pub async fn run_job<J: Job>(args: &J::Args, verbose: u8) {
             std::process::exit(2);
         }
     }
+    if !common.timeout.is_finite() || common.timeout < 0.0 {
+        eprintln!("lb: --timeout must be 0 or greater");
+        std::process::exit(2);
+    }
     if J::ONCE_PER_ENTRY && common.time.is_some() {
         eprintln!("lb: --time cannot be used with {}", J::NAME);
         std::process::exit(2);
@@ -422,6 +517,8 @@ pub struct Report {
     success_request: usize,
     taken_time: f64,
     histogram: Histogram,
+    /// Number of failed requests by reason
+    errors: BTreeMap<String, usize>,
 }
 
 impl Report {
@@ -429,6 +526,12 @@ impl Report {
         // Find first start time and last end time
         let first_time = results.iter().map(|r| r.start_time).min().unwrap();
         let last_time = results.iter().map(|r| r.end_time).max().unwrap();
+        let mut errors = BTreeMap::new();
+        for result in results {
+            for (reason, count) in &result.errors {
+                *errors.entry(reason.clone()).or_insert(0) += count;
+            }
+        }
 
         Report {
             operation,
@@ -440,6 +543,7 @@ impl Report {
             success_request: results.iter().map(|r| r.success).sum(),
             taken_time: last_time.duration_since(first_time).as_secs_f64(),
             histogram: merge_histograms(results),
+            errors,
         }
     }
 
@@ -499,6 +603,9 @@ impl Report {
         println!("Total Requests: {}", self.total_request);
         println!("Success Requests: {}", self.success_request);
         println!("Success Rate: {:.2}%", success_rate);
+        for (reason, count) in &self.errors {
+            println!("Failed Requests ({}): {}", reason, count);
+        }
         println!("Time taken for tests: {:.3} seconds", self.taken_time);
         println!(
             "Requests per second: {:.2} [#/sec] (mean)",
@@ -533,12 +640,18 @@ impl Report {
             .map(|p| format!("\"p{}\":{}", p, opt(self.percentile(*p))))
             .collect();
         latency.push(format!("\"max\":{}", opt(self.max_latency())));
+        // the reasons are made of [a-z0-9= ] only, nothing to escape
+        let errors: Vec<String> = self
+            .errors
+            .iter()
+            .map(|(reason, count)| format!("\"{}\":{}", reason, count))
+            .collect();
 
         println!(
             concat!(
                 "{{\"operation\":\"{}\",\"concurrency\":{},\"threads\":{},",
                 "\"entries\":{},\"time_limit_sec\":{},",
-                "\"requests\":{},\"success\":{},\"failed\":{},",
+                "\"requests\":{},\"success\":{},\"failed\":{},\"errors\":{{{}}},",
                 "\"duration_sec\":{:.6},\"requests_per_sec\":{:.2},",
                 "\"time_per_request_ms\":{:.6},\"latency_us\":{{{}}}}}"
             ),
@@ -550,6 +663,7 @@ impl Report {
             self.total_request,
             self.success_request,
             self.failed_request(),
+            errors.join(","),
             self.taken_time,
             self.requests_per_sec(),
             self.time_per_request_all() * self.concurrency as f64,

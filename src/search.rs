@@ -4,14 +4,13 @@ use ldap3::Scope;
 use rand::Rng;
 use std::time::Instant;
 
-use crate::lb::{BaseJob, CommonArgs, HasCommonArgs, Job};
+use crate::lb::{check_rc, BaseJob, CommonArgs, Failure, HasCommonArgs, Job};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SearchScope {
     Base,
     One,
     Sub,
-    Children,
 }
 
 impl From<SearchScope> for Scope {
@@ -20,7 +19,6 @@ impl From<SearchScope> for Scope {
             SearchScope::Base => Scope::Base,
             SearchScope::One => Scope::OneLevel,
             SearchScope::Sub => Scope::Subtree,
-            SearchScope::Children => Scope::Subtree, // ldap3 doesn't have Children
         }
     }
 }
@@ -34,8 +32,9 @@ pub struct SearchArgs {
     #[arg(short = 's', long, value_enum, default_value = "sub")]
     pub scope: SearchScope,
 
-    /// Search filter (use %d for random id substitution)
-    #[arg(short = 'f', long, default_value = "(objectClass=*)")]
+    /// Search filter.  Every %d is replaced with a random entry number
+    /// (0 .. N-1), drawn again for each request
+    #[arg(short = 'f', long, default_value = "(cn=%d)")]
     pub filter: String,
 
     /// Attributes to retrieve (comma-separated), "1.1" for no attributes
@@ -53,18 +52,22 @@ pub struct SearchJob {
     base: BaseJob,
     args: SearchArgs,
     attrs: Vec<String>,
+    /// The filter split at every "%d"
+    filter_parts: Vec<String>,
 }
 
 impl SearchJob {
     fn generate_filter(&self) -> String {
-        let mut rng = rand::rng();
-        let n = self.args.common.number;
-        let id = if n > 0 {
-            rng.random_range(0..n)
-        } else {
-            0
-        };
-        format!("(cn={})", id)
+        use std::fmt::Write;
+        let mut filter = String::with_capacity(self.args.filter.len() + 16);
+        filter.push_str(&self.filter_parts[0]);
+        if self.filter_parts.len() > 1 {
+            let id = rand::rng().random_range(0..self.args.common.number.max(1));
+            for part in &self.filter_parts[1..] {
+                let _ = write!(filter, "{}{}", id, part);
+            }
+        }
+        filter
     }
 }
 
@@ -84,6 +87,7 @@ impl Job for SearchJob {
             base: BaseJob::new(tid),
             args: args.clone(),
             attrs,
+            filter_parts: args.filter.split("%d").map(String::from).collect(),
         }
     }
 
@@ -104,20 +108,22 @@ impl Job for SearchJob {
         let filter = self.generate_filter();
         let scope: Scope = self.args.scope.into();
         let attrs: Vec<&str> = self.attrs.iter().map(|s| s.as_str()).collect();
-
-        if let Some(ref mut ldap) = self.base.ldap {
-            let start_time = Instant::now();
-            let result = ldap.search(&self.args.common.base_dn, scope, &filter, attrs).await;
-            let duration = start_time.elapsed();
-
-            self.base.record_latency(duration.as_micros() as u64);
-
-            match result {
-                Ok(result) => !result.0.is_empty(),
-                Err(_) => false,
-            }
-        } else {
-            false
-        }
+        let Some(ldap) = self.base.ldap() else {
+            return false;
+        };
+        let start = Instant::now();
+        let result = ldap
+            .search(&self.args.common.base_dn, scope, &filter, attrs)
+            .await;
+        // A search that finds nothing is counted as failed: the benchmark
+        // is meant to read entries, and an empty result usually means that
+        // the entries were not loaded
+        let outcome = match result {
+            Ok(res) if res.1.rc != 0 => check_rc(&res.1),
+            Ok(res) if res.0.is_empty() => Err(Failure::new("no entries", filter)),
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.into()),
+        };
+        self.base.done(start, outcome)
     }
 }
