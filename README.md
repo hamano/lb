@@ -137,6 +137,14 @@ $ lb search -c 10 -n 1000 -a cn,sn ldap://localhost/
 ~~~
 
 Use `-f` for another filter, and `-s` for the scope (`base`, `one` or `sub`).
+`%t` is replaced with a time: 2000-01-01 00:00:00 UTC plus the same random
+number in seconds, as a GeneralizedTime (`20000101000000Z` for entry 0).
+With entries whose timestamps follow that rule, a range search finds exactly
+one entry:
+
+~~~
+$ lb search -c 10 -n 1000 -f '(&(modifyTimestamp>=%t)(modifyTimestamp<=%t))' ldap://localhost/
+~~~
 
 ~~~
 $ lb search -c 10 -n 1000 -f '(&(objectClass=person)(cn=%d))' ldap://localhost/
