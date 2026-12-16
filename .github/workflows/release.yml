@@ -15,12 +15,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The Linux binaries are linked statically with musl, so that
+          # they run on any distribution, whatever its glibc
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
+            platform: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform: linux-aarch64
           - os: macos-latest
             target: aarch64-apple-darwin
+            platform: macos-aarch64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
 
     steps:
       - name: Checkout
@@ -31,15 +39,20 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # musl-gcc compiles the C code of ring and mimalloc
+      - name: Install musl-tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
-      # lb-<version>-<target>.tar.gz (.zip for Windows), e.g.
-      # lb-2.0.3-x86_64-unknown-linux-gnu.tar.gz
+      # lb-<version>-<platform>.tar.gz (.zip for Windows), e.g.
+      # lb-2.0.4-linux-x86_64.tar.gz
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
-          OUT_NAME="lb-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          OUT_NAME="lb-${GITHUB_REF_NAME#v}-${{ matrix.platform }}"
           tar -czf "${OUT_NAME}.tar.gz" -C target/${{ matrix.target }}/release lb
           echo "ASSET_PATH=${OUT_NAME}.tar.gz" >> "$GITHUB_ENV"
 
@@ -48,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "$env:GITHUB_REF_NAME".TrimStart("v")
-          $outName = "lb-$version-${{ matrix.target }}"
+          $outName = "lb-$version-${{ matrix.platform }}"
           Compress-Archive -Path target/${{ matrix.target }}/release/lb.exe -DestinationPath "$outName.zip"
           "ASSET_PATH=$outName.zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 

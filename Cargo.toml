@@ -21,3 +21,9 @@ panic = "abort"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The release binaries are linked with musl, whose malloc is slow when
+# several threads allocate at once: lb took 3 times the CPU per request.
+# With mimalloc the musl and glibc builds perform the same.
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

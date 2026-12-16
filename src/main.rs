@@ -12,6 +12,10 @@ mod test;
 
 use lb::run_job;
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Parser)]
 #[command(version, about = "LDAP Benchmarking Tool")]
 struct Cli {
