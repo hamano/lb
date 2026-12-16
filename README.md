@@ -268,5 +268,18 @@ A request that has no response after 60 seconds fails with `timeout`, and
 the task goes on with the next one.  `--timeout` sets the number of seconds;
 `--timeout 0` waits forever.
 
+## Null server
+
+`server/null` is an LDAP server that answers success to every request
+without looking at it, and returns one entry for every search.  It is much
+faster than a directory server, so a benchmark against it measures lb
+itself: how many requests lb can send, and how much CPU it spends on each.
+
+~~~
+$ cd server/null && cargo build --release
+$ ./target/release/lb-null-server 0.0.0.0:3890 &
+$ lb search -c 128 -t 10 ldap://localhost:3890/
+~~~
+
 ## TODO
 * modrdn benchmarking

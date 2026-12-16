@@ -1,0 +1,19 @@
+[package]
+name = "lb-null-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "lb-null-server"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1.39", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# A package of its own, not a member of a workspace
+[workspace]
