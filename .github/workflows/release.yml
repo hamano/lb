@@ -48,7 +48,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
 
       # lb-<version>-<platform>.tar.gz (.zip for Windows), e.g.
-      # lb-2.0.4-linux-x86_64.tar.gz
+      # lb-2.0.5-linux-x86_64.tar.gz
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
